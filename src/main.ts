@@ -1673,8 +1673,11 @@ async function bootstrap(): Promise<void> {
           ? engine3d.hitTestCatZoneAtClientPoint(downX, downY)
           : engine.hitTestCatZoneAtClientPoint(downX, downY);
       if (zone === 'nose' || zone === 'tail') {
-        if (active3d && engine3d) engine3d.onCatTapAtClientPoint(downX, downY);
-        else engine.onCatTapAtClientPoint(downX, downY);
+        const tappedZone =
+          active3d && engine3d
+            ? engine3d.onCatTapAtClientPoint(downX, downY)
+            : engine.onCatTapAtClientPoint(downX, downY);
+        catAudio.playMeow(tappedZone);
         return;
       }
       await runPetWindowDrag();
@@ -1722,8 +1725,11 @@ async function bootstrap(): Promise<void> {
       const dt = performance.now() - downAt;
       const dist = Math.hypot(ev.clientX - downX, ev.clientY - downY);
       if (dist < DRAG_THRESHOLD_PX && dt <= TAP_MAX_MS) {
-        if (active3d && engine3d) engine3d.onCatTapAtClientPoint(downX, downY);
-        else engine.onCatTapAtClientPoint(downX, downY);
+        const tappedZone =
+          active3d && engine3d
+            ? engine3d.onCatTapAtClientPoint(downX, downY)
+            : engine.onCatTapAtClientPoint(downX, downY);
+        catAudio.playMeow(tappedZone);
       }
     };
 

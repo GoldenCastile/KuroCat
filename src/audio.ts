@@ -855,6 +855,130 @@ class CatAudio {
       // Never throw on blocked autoplay or missing audio hardware
     }
   }
+
+  /**
+   * 分区猫叫：点不同部位播放不同语气的合成喵叫。
+   * @param zone 点击命中的部位，来自 onCatTapAtClientPoint 的返回值
+   */
+  public playMeow(zone: string | null): void {
+    if (!this.enabled) return;
+    const ctx = this.getReadyContext();
+    if (!ctx || !zone) return;
+
+    // 各部位叫声参数：起音/中段/尾音频率、时长、音量、颤音频率与深度、波形、是否叠加嘶声
+    const PRESETS: Record<
+      string,
+      {
+        f0: number;
+        f1: number;
+        f2: number;
+        dur: number;
+        vol: number;
+        vib: number;
+        vibDepth: number;
+        wave: OscillatorType;
+        hiss: boolean;
+      }
+    > = {
+      // 戳鼻头：短促上扬的疑问调“喵呜？”，偏尖
+      nose: { f0: 720, f1: 940, f2: 620, dur: 0.28, vol: 0.1, vib: 6.0, vibDepth: 14, wave: 'triangle', hiss: false },
+      // 摸脑袋：温柔低音，慢悠悠的满足喵
+      head: { f0: 480, f1: 540, f2: 500, dur: 0.34, vol: 0.09, vib: 5.0, vibDepth: 10, wave: 'triangle', hiss: false },
+      // 挠下巴：拖长的享受音，颤音更明显
+      chin: { f0: 560, f1: 640, f2: 500, dur: 0.45, vol: 0.1, vib: 7.0, vibDepth: 16, wave: 'triangle', hiss: false },
+      // 撸身体：普通中等长度的一声喵
+      body: { f0: 600, f1: 580, f2: 520, dur: 0.25, vol: 0.08, vib: 5.0, vibDepth: 10, wave: 'triangle', hiss: false },
+      // 揪尾巴：不满的短促高音 + 轻微嘶声
+      tail: { f0: 820, f1: 700, f2: 640, dur: 0.2, vol: 0.09, vib: 9.0, vibDepth: 18, wave: 'sawtooth', hiss: true },
+    };
+
+    const p = PRESETS[zone] ?? PRESETS.body;
+
+    try {
+      const t0 = ctx.currentTime + 0.008;
+
+      // 1) 主叫音：三段滑音 + 喉音颤音
+      const osc = ctx.createOscillator();
+      osc.type = p.wave;
+      osc.frequency.setValueAtTime(p.f0, t0);
+      osc.frequency.exponentialRampToValueAtTime(p.f1, t0 + p.dur * 0.45);
+      osc.frequency.exponentialRampToValueAtTime(p.f2, t0 + p.dur);
+
+      const lfo = ctx.createOscillator();
+      lfo.frequency.value = p.vib;
+      const lfoGain = ctx.createGain();
+      lfoGain.gain.value = p.vibDepth;
+      lfo.connect(lfoGain);
+      lfoGain.connect(osc.frequency);
+
+      const filter = ctx.createBiquadFilter();
+      filter.type = 'lowpass';
+      filter.frequency.value = 2600;
+      filter.Q.value = 0.6;
+
+      const g = ctx.createGain();
+      g.gain.setValueAtTime(0.0001, t0);
+      g.gain.linearRampToValueAtTime(p.vol, t0 + 0.025);
+      g.gain.setValueAtTime(p.vol, t0 + p.dur * 0.7);
+      g.gain.exponentialRampToValueAtTime(0.0001, t0 + p.dur);
+
+      osc.connect(filter);
+      filter.connect(g);
+      g.connect(ctx.destination);
+
+      osc.start(t0);
+      lfo.start(t0);
+      osc.stop(t0 + p.dur + 0.05);
+      lfo.stop(t0 + p.dur + 0.05);
+
+      // 2) 揪尾巴叠加的短促嘶声（带通滤波白噪声）
+      let hissSrc: AudioBufferSourceNode | null = null;
+      let hissFilter: BiquadFilterNode | null = null;
+      let hissGain: GainNode | null = null;
+      if (p.hiss) {
+        const hissLen = Math.max(1, Math.floor(ctx.sampleRate * 0.12));
+        const hissBuf = ctx.createBuffer(1, hissLen, ctx.sampleRate);
+        const data = hissBuf.getChannelData(0);
+        for (let i = 0; i < hissLen; i++) {
+          data[i] = (Math.random() * 2 - 1) * Math.exp(-i / (hissLen * 0.4));
+        }
+        hissSrc = ctx.createBufferSource();
+        hissSrc.buffer = hissBuf;
+        hissFilter = ctx.createBiquadFilter();
+        hissFilter.type = 'bandpass';
+        hissFilter.frequency.setValueAtTime(3200, t0);
+        hissFilter.frequency.exponentialRampToValueAtTime(1600, t0 + 0.11);
+        hissFilter.Q.value = 1.2;
+        hissGain = ctx.createGain();
+        hissGain.gain.setValueAtTime(0.0001, t0);
+        hissGain.gain.linearRampToValueAtTime(0.06, t0 + 0.015);
+        hissGain.gain.exponentialRampToValueAtTime(0.0001, t0 + 0.12);
+        hissSrc.connect(hissFilter);
+        hissFilter.connect(hissGain);
+        hissGain.connect(ctx.destination);
+        hissSrc.start(t0);
+        hissSrc.stop(t0 + 0.13);
+      }
+
+      osc.onended = () => {
+        try {
+          osc.disconnect();
+          lfo.disconnect();
+          filter.disconnect();
+          g.disconnect();
+          lfoGain.disconnect();
+          hissSrc?.disconnect();
+          hissFilter?.disconnect();
+          hissGain?.disconnect();
+        } catch {
+          // 忽略断开时的节点已释放异常
+        }
+      };
+    } catch {
+      // 自动播放策略拦截 / 音频设备缺失时静默失败，绝不抛错
+    }
+  }
+
 }
 
 export const catAudio = new CatAudio();
